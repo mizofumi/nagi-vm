@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Nagi WM (凪)
+Name[ja]=Nagi WM (凪)
+Comment=Ultra-minimal, battery-saving Wayland window manager & desktop shell
+Comment[ja]=壁紙と右上インジケータだけの極シンプル・省電力Waylandデスクトップ
+Exec=/usr/bin/nagi-wm --tty
+Type=Application
+DesktopNames=NagiWM
+StartupNotify=false
+Terminal=false

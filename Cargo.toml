@@ -1,0 +1,51 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/nagi-core",
+    "crates/nagi-system",
+    "crates/nagi-shell",
+    "crates/nagi-wm",
+    "crates/nagi-settings",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+authors = ["mizofumi <mizofumi@booyah.dev>"]
+license = "MIT"
+repository = "https://github.com/mizofumi/nagi-wm"
+homepage = "https://github.com/mizofumi/nagi-wm"
+description = "Nagi (凪) — Ultra-minimal, battery-conscious Wayland window manager & desktop shell"
+
+[workspace.dependencies]
+nagi-core = { path = "crates/nagi-core" }
+nagi-system = { path = "crates/nagi-system" }
+nagi-shell = { path = "crates/nagi-shell" }
+
+anyhow = "1.0"
+thiserror = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+tiny-skia = "0.12"
+cosmic-text = "0.17"
+resvg = "0.49"
+usvg = "0.49"
+zbus = "5.19"
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "advanced-shaping", "thread-pool", "wayland", "x11"] }
+xkbcommon = "0.8"
+xcursor = "0.3"
+bitflags = "2.6"
+libc = "0.2"
+
+smithay = { git = "https://github.com/Smithay/smithay", rev = "c1253794ee2a7c466e88bb20dfdaabb4ccbfb2aa", default-features = false }
+smithay-drm-extras = { git = "https://github.com/Smithay/smithay", rev = "c1253794ee2a7c466e88bb20dfdaabb4ccbfb2aa" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

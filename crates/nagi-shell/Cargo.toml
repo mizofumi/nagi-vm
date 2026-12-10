@@ -1,0 +1,18 @@
+[package]
+name = "nagi-shell"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Software vector, typography, wallpaper, top-right indicator pill, popovers, right-click menu, and window decoration renderer for Nagi WM"
+
+[dependencies]
+nagi-core.workspace = true
+nagi-system.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+image.workspace = true
+tiny-skia.workspace = true
+cosmic-text.workspace = true
+resvg.workspace = true
+usvg.workspace = true

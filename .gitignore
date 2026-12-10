@@ -1,0 +1,12 @@
+/target
+/dist
+*.deb
+*.buildinfo
+*.changes
+*.ddeb
+debian/.debhelper
+debian/debhelper-build-stamp
+debian/files
+debian/nagi-wm
+debian/nagi-wm.*
+.DS_Store

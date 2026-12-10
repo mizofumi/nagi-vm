@@ -1,0 +1,15 @@
+[package]
+name = "nagi-system"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Low-power hardware status, sysfs battery/backlight, audio, WiFi, Bluetooth, clock, and StatusNotifier tray for Nagi WM"
+
+[dependencies]
+nagi-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+tracing.workspace = true
+libc.workspace = true
+zbus.workspace = true

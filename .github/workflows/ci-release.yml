@@ -1,0 +1,90 @@
+name: CI & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-package:
+    name: Build, Test & Package (.deb + tar.gz)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libwayland-dev \
+            libgbm-dev \
+            libegl-dev \
+            libgles-dev \
+            libinput-dev \
+            libudev-dev \
+            libseat-dev \
+            libxkbcommon-dev \
+            libfontconfig-dev \
+            libfreetype-dev \
+            libpixman-1-dev \
+            libx11-dev \
+            libxcb1-dev \
+            libxcb-composite0-dev \
+            libxcb-xfixes0-dev \
+            libxcb-randr0-dev \
+            libxcb-render0-dev \
+            libxcb-shm0-dev \
+            libxcb-xinput-dev
+
+      - name: Install Rust toolchain (1.88+)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test --workspace --locked
+
+      - name: Build Debian package (.deb) and release binaries
+        run: |
+          chmod +x packaging/build-deb.sh
+          ./packaging/build-deb.sh
+
+      - name: Build portable tarball & SHA256SUMS
+        run: |
+          VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
+          TAR_NAME="nagi-wm_${VERSION}_linux_x86_64.tar.gz"
+          tar -czf "dist/${TAR_NAME}" \
+            -C "dist/nagi-wm_${VERSION}_amd64" usr
+          (cd dist && sha256sum *.deb *.tar.gz > SHA256SUMS && cat SHA256SUMS)
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nagi-wm-packages
+          path: |
+            dist/*.deb
+            dist/*.tar.gz
+            dist/SHA256SUMS
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*.deb
+            dist/*.tar.gz
+            dist/SHA256SUMS

@@ -1,0 +1,52 @@
+# Maintainer: mizofumi <mizofumi@booyah.dev>
+pkgname=nagi-wm
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Nagi (凪) — Ultra-minimal, battery-saving Wayland window manager & desktop shell"
+arch=('x86_64' 'aarch64')
+url="https://github.com/mizofumi/nagi-wm"
+license=('MIT')
+depends=(
+  'wayland'
+  'mesa'
+  'libinput'
+  'libseat'
+  'libxkbcommon'
+  'fontconfig'
+  'systemd-libs'
+)
+optdepends=(
+  'xorg-xwayland: X11 application compatibility'
+  'networkmanager: WiFi status and connection management'
+  'bluez-utils: Bluetooth status and device pairing'
+  'wireplumber: PipeWire volume control'
+  'noto-fonts-cjk: Crisp Japanese/CJK UI typography'
+)
+makedepends=('cargo' 'git' 'pkgconf')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo test --frozen --workspace
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  make DESTDIR="$pkgdir" PREFIX=/usr install
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

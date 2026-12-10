@@ -1,0 +1,10 @@
+nagi-wm (0.1.0-1) unstable; urgency=medium
+
+  * Initial release of Nagi WM (凪):
+    - Event-driven damage-tracked Wayland compositor (Smithay + XWayland)
+    - Bare wallpaper desktop with floating top-right indicator pill & popovers
+    - Right-click desktop launcher with Quick Launcher, WiFi/BT/Wallpaper/Theme submenus
+    - Native lightweight Settings & live Theme Editor GUI (nagi-settings)
+    - IPC controller CLI (nagi-ctl)
+
+ -- mizofumi <mizofumi@booyah.dev>  Thu, 10 Dec 2026 18:15:00 +0900

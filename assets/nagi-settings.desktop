@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=Nagi Settings & Theme Editor
+Name[ja]=Nagi 本体設定 & テーマエディタ
+GenericName=System Settings
+GenericName[ja]=本体設定・テーマエディタ
+Comment=Configure Nagi WM, Quick Launcher, Wallpaper, WiFi, Bluetooth, Power, and Themes
+Comment[ja]=Nagi WM の本体設定・クイックランチャー・壁紙・WiFi・Bluetooth・テーマ編集
+Exec=/usr/bin/nagi-settings
+Icon=preferences-system
+Type=Application
+Categories=Settings;DesktopSettings;System;
+Terminal=false
+StartupNotify=true

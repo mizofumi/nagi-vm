@@ -1,0 +1,20 @@
+[package]
+name = "nagi-settings"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Lightweight native System Settings and interactive Theme Editor for Nagi WM"
+
+[[bin]]
+name = "nagi-settings"
+path = "src/main.rs"
+
+[dependencies]
+nagi-core.workspace = true
+nagi-system.workspace = true
+anyhow.workspace = true
+iced.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
