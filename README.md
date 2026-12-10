@@ -23,6 +23,7 @@
   - **壁紙変更**（検出画像・省メモリグラデーション・最省電力単色）
   - **テーマ切替 & テーマエディタ**
   - **本体設定**
+  - **ログアウト / ロック / 再起動 / シャットダウン**
 - **ライブ・テーマエディタ内蔵 (`nagi-settings`)**: 6種類の組み込み和風/モダンテーマ（凪・墨OLED・抹茶・夜桜・氷Nord・和紙Light）に加え、GUIのカラー/透過度スライダーとライブプレビューで自分だけのテーマを作成し、WM再起動なしで即座に反映・TOML保存できます。
 - **バッテリー最優先の省リソース駆動**:
   - **アイドル時 0 FPS (完全イベント駆動)**: 60fpsの常時再描画ループを持たず、`epoll` 上で完全スリープ。クライアントの描画更新・入力・分単位の時計更新が起きた瞬間のみ起床します。
@@ -74,7 +75,7 @@ GitHub Releases の `.deb` をインストールするか、リポジトリか�
 # ビルド依存パッケージの導入 (Ubuntu 24.04 / 26.04+)
 sudo apt-get install -y rustc cargo pkg-config \
   libwayland-dev libgbm-dev libegl-dev libgles-dev \
-  libinput-dev libudev-dev libseat-dev libxkbcommon-dev libfontconfig-dev
+  libinput-dev libudev-dev libseat-dev libdisplay-info-dev libxkbcommon-dev libfontconfig-dev
 
 # .deb パッケージのビルド
 make deb
@@ -108,6 +109,11 @@ sudo make install
 ```bash
 nagi-wm --winit
 ```
+
+### ログアウト・ロック・電源操作
+壁紙の右クリックメニューから操作できます。ログアウト・再起動・シャットダウンは確認ダイアログを表示し、「キャンセル」を初期選択にします。クリック、Tab / 左右キーでの選択と Enter、Esc でのキャンセルに対応します。
+
+ロックは `swaylock` を使用します。ソースからインストールした場合は別途 `sudo apt install swaylock` などで導入してください。`ext-session-lock-v1` により通常のウィンドウを隠し、ロック画面だけに入力を渡します。ロック画面が異常終了した場合もロックを維持します。再起動・シャットダウンは `systemctl reboot` / `systemctl poweroff` を実行し、システムの権限設定に従います。
 
 ### 本体設定 / テーマエディタを直接開く
 壁紙の右クリックメニューから開けるほか、コマンドからも任意のタブを直接開けます:

@@ -45,6 +45,7 @@ use smithay::{
                 set_primary_focus, set_primary_selection,
             },
         },
+        session_lock::{LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker},
         shell::xdg::{
             PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
             XdgToplevelSurfaceData,
@@ -63,6 +64,86 @@ use nagi_core::{RectI32, ResizeEdgeMask, SnapZone};
 
 use crate::input::{MoveWindowGrab, ResizeWindowGrab};
 use crate::state::{ClientState, NagiState};
+
+impl SessionLockHandler for NagiState {
+    fn lock_state(&mut self) -> &mut SessionLockManagerState {
+        &mut self.session_lock_state
+    }
+
+    fn lock(&mut self, confirmation: SessionLocker) {
+        if self.locked {
+            return;
+        }
+        self.lock_client = confirmation
+            .ext_session_lock()
+            .client()
+            .map(|client| client.id());
+        self.locked = true;
+        self.menu.close();
+        self.confirmation = None;
+        self.active_popover = None;
+        self.active_snap_preview = None;
+        self.pending_screenshot = None;
+        self.lock_outputs_pending = self.space.outputs().cloned().collect();
+        self.pending_lock = Some(confirmation);
+        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+        if let Some(kb) = self.seat.get_keyboard() {
+            kb.set_focus(self, None, serial);
+        }
+        let pointer = self.pointer.clone();
+        pointer.unset_grab(self, serial, 0);
+        pointer.motion(
+            self,
+            None,
+            &smithay::input::pointer::MotionEvent {
+                location: pointer.current_location(),
+                serial,
+                time: 0,
+            },
+        );
+        pointer.frame(self);
+        self.mark_redraw();
+    }
+
+    fn unlock(&mut self) {
+        self.locked = false;
+        self.lock_client = None;
+        self.pending_lock = None;
+        self.lock_outputs_pending.clear();
+        self.lock_surfaces.clear();
+        if let Some(kb) = self.seat.get_keyboard() {
+            kb.set_focus(self, None, smithay::utils::SERIAL_COUNTER.next_serial());
+        }
+        self.mark_redraw();
+    }
+
+    fn new_surface(&mut self, surface: LockSurface, output: wl_output::WlOutput) {
+        if !self.locked
+            || surface.wl_surface().client().map(|client| client.id()) != self.lock_client
+        {
+            return;
+        }
+        let Some(output) = smithay::output::Output::from_resource(&output) else {
+            return;
+        };
+        let Some(geo) = self.space.output_geometry(&output) else {
+            return;
+        };
+        surface.with_pending_state(|state| {
+            state.size = Some((geo.size.w as u32, geo.size.h as u32).into())
+        });
+        surface.send_configure();
+        if let Some(kb) = self.seat.get_keyboard() {
+            kb.set_focus(
+                self,
+                Some(surface.wl_surface().clone()),
+                smithay::utils::SERIAL_COUNTER.next_serial(),
+            );
+        }
+        self.lock_surfaces.push((output, surface));
+        self.mark_redraw();
+    }
+}
 
 // --- Compositor / Buffer / SHM / DMA-BUF ---
 
@@ -242,6 +323,9 @@ impl XdgShellHandler for NagiState {
             return;
         };
         let wl_surface = surface.wl_surface();
+        if self.locked || self.confirmation.is_some() {
+            return;
+        }
         let Some(start_data) = check_pointer_grab(&seat, wl_surface, serial) else {
             return;
         };
@@ -288,6 +372,9 @@ impl XdgShellHandler for NagiState {
             return;
         };
         let wl_surface = surface.wl_surface();
+        if self.locked || self.confirmation.is_some() {
+            return;
+        }
         let Some(start_data) = check_pointer_grab(&seat, wl_surface, serial) else {
             return;
         };
@@ -483,6 +570,10 @@ impl WaylandDndGrabHandler for NagiState {
         serial: Serial,
         type_: GrabType,
     ) {
+        if self.locked || self.confirmation.is_some() {
+            source.cancel();
+            return;
+        }
         match type_ {
             GrabType::Pointer => {
                 if let Some(ptr) = seat.get_pointer()
@@ -673,11 +764,11 @@ impl NagiState {
         let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(popup.clone())) else {
             return;
         };
-        let Some(window) = self
-            .space
-            .elements()
-            .find(|w| w.toplevel().map(|t| t.wl_surface() == &root).unwrap_or(false))
-        else {
+        let Some(window) = self.space.elements().find(|w| {
+            w.toplevel()
+                .map(|t| t.wl_surface() == &root)
+                .unwrap_or(false)
+        }) else {
             return;
         };
         let Some(output) = self.space.outputs().next() else {

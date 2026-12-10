@@ -13,6 +13,7 @@ Build-Depends: debhelper-compat (= 13),
                libinput-dev,
                libudev-dev,
                libseat-dev,
+               libdisplay-info-dev,
                libxkbcommon-dev,
                libfontconfig-dev
 Standards-Version: 4.6.2
@@ -22,7 +23,7 @@ Rules-Requires-Root: no
 Package: nagi-wm
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}
-Recommends: xwayland, network-manager, bluez, wireplumber, fonts-noto-cjk
+Recommends: swaylock, xwayland, network-manager, bluez, wireplumber, fonts-noto-cjk
 Description: Ultra-minimal, battery-saving Wayland window manager and desktop shell
  Nagi (凪) is a serene, ultra-low-resource Wayland compositor written in Rust.
  It displays only your wallpaper and a floating top-right status indicator pill,

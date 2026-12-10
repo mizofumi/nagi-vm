@@ -26,7 +26,7 @@ pub enum MenuAction {
     SetThemeSlug(String),
     OpenSettingsTab(&'static str),
     ReloadConfig,
-    ExitCompositor,
+    Session(crate::session::SessionAction),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -498,14 +498,21 @@ impl ContextMenuState {
             action: Some(MenuAction::ReloadConfig),
             checked: false,
         });
-        rows.push(MenuRow::Item {
-            label: "Nagi WM を終了".into(),
-            icon_path: None,
-            builtin_glyph: None,
-            submenu: None,
-            action: Some(MenuAction::ExitCompositor),
-            checked: false,
-        });
+        for action in [
+            crate::session::SessionAction::Logout,
+            crate::session::SessionAction::Lock,
+            crate::session::SessionAction::Reboot,
+            crate::session::SessionAction::Shutdown,
+        ] {
+            rows.push(MenuRow::Item {
+                label: action.label().into(),
+                icon_path: None,
+                builtin_glyph: None,
+                submenu: None,
+                action: Some(MenuAction::Session(action)),
+                checked: false,
+            });
+        }
 
         self.root_rows = rows;
     }

@@ -11,6 +11,7 @@ depends=(
   'mesa'
   'libinput'
   'libseat'
+  'swaylock'
   'libxkbcommon'
   'fontconfig'
   'systemd-libs'
@@ -22,7 +23,7 @@ optdepends=(
   'wireplumber: PipeWire volume control'
   'noto-fonts-cjk: Crisp Japanese/CJK UI typography'
 )
-makedepends=('cargo' 'git' 'pkgconf')
+makedepends=('cargo' 'git' 'pkgconf' 'libdisplay-info')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
 

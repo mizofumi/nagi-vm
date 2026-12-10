@@ -156,9 +156,22 @@ pub fn run_winit(open_demo_menu: bool, auto_screenshot: Option<String>) -> Resul
                     {
                         captured_and_done = true;
                     } else if rendered_ok {
-                        let _ = backend.submit(submit_damage.as_deref());
+                        if backend.submit(submit_damage.as_deref()).is_ok() {
+                            state.lock_frame_presented(&output);
+                        }
                     }
 
+                    for (lock_output, surface) in &state.lock_surfaces {
+                        if lock_output == &output && surface.alive() {
+                            smithay::desktop::utils::send_frames_surface_tree(
+                                surface.wl_surface(),
+                                &output,
+                                state.start_time.elapsed(),
+                                Some(Duration::ZERO),
+                                |_, _| Some(output.clone()),
+                            );
+                        }
+                    }
                     state.space.elements().for_each(|window| {
                         window.send_frame(
                             &output,

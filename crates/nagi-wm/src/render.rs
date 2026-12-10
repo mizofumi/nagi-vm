@@ -78,6 +78,26 @@ where
         .output_geometry(output)
         .unwrap_or_else(|| smithay::utils::Rectangle::from_size((1280, 800).into()));
 
+    if state.locked {
+        let mut elements = Vec::new();
+        if let Some((_, surface)) = state
+            .lock_surfaces
+            .iter()
+            .find(|(o, s)| o == output && s.alive())
+        {
+            let rendered: Vec<WaylandSurfaceRenderElement<R>> = render_elements_from_surface_tree(
+                renderer,
+                surface.wl_surface(),
+                (0, 0),
+                scale,
+                1.0,
+                Kind::Unspecified,
+            );
+            elements.extend(rendered.into_iter().map(NagiRenderElement::Surface));
+        }
+        return (elements, Color32F::new(0.0, 0.0, 0.0, 1.0));
+    }
+
     state.sync_shell_textures(out_geo.size.w, out_geo.size.h);
 
     let mut elements: Vec<NagiRenderElement<R>> = Vec::with_capacity(24);
@@ -118,6 +138,10 @@ where
                 }
             }
         }
+    }
+
+    if let Some((rect, ref buf)) = state.gpu_confirmation {
+        push_mem_elem(&mut elements, renderer, rect, buf, scale);
     }
 
     // 2. Right-click context menu (submenu on top of root menu)

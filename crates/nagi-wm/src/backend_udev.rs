@@ -63,12 +63,36 @@ type NagiDrmOutput = DrmOutput<
     DrmDeviceFd,
 >;
 
+/// Coalesce changes during a page flip without losing the last requested redraw.
+#[derive(Default)]
+struct FrameSchedule {
+    pending: bool,
+    redraw: bool,
+}
+
+impl FrameSchedule {
+    fn request_render(&mut self) -> bool {
+        if self.pending {
+            self.redraw = true;
+            false
+        } else {
+            true
+        }
+    }
+
+    fn submitted(&mut self) -> bool {
+        self.pending = false;
+        std::mem::take(&mut self.redraw)
+    }
+}
+
 struct CrtcSurface {
     output: Output,
     _global: GlobalId,
     drm_output: NagiDrmOutput,
     render_node: DrmNode,
-    frame_pending: bool,
+    frames: FrameSchedule,
+    lock_frame_pending: bool,
 }
 
 struct GpuDevice {
@@ -182,7 +206,11 @@ pub fn run_tty() -> Result<()> {
     // Register initial GPUs & connectors
     let initial_devs: Vec<(DrmNode, std::path::PathBuf)> = udev_backend
         .device_list()
-        .filter_map(|(dev_id, path)| DrmNode::from_dev_id(dev_id).ok().map(|n| (n, path.to_path_buf())))
+        .filter_map(|(dev_id, path)| {
+            DrmNode::from_dev_id(dev_id)
+                .ok()
+                .map(|n| (n, path.to_path_buf()))
+        })
         .collect();
 
     for (node, path) in initial_devs {
@@ -212,7 +240,7 @@ pub fn run_tty() -> Result<()> {
                         for dev in rt.devices.values_mut() {
                             let _ = dev.drm_output_manager.lock().activate(false);
                             for surf in dev.surfaces.values_mut() {
-                                surf.frame_pending = false;
+                                surf.frames = FrameSchedule::default();
                             }
                         }
                         st.mark_redraw();
@@ -241,7 +269,14 @@ pub fn run_tty() -> Result<()> {
                     }
                     UdevEvent::Removed { device_id } => {
                         if let Ok(node) = DrmNode::from_dev_id(device_id) {
-                            rt.devices.remove(&node);
+                            if let Some(dev) = rt.devices.remove(&node) {
+                                st.loop_handle.remove(dev._token);
+                                for surf in dev.surfaces.values() {
+                                    st.space.unmap_output(&surf.output);
+                                    st.lock_frame_presented(&surf.output);
+                                }
+                                st.mark_redraw();
+                            }
                         }
                     }
                 }
@@ -260,14 +295,43 @@ pub fn run_tty() -> Result<()> {
             let _ = session.change_vt(vt);
         }
 
-        if state.needs_redraw {
+        // Retire every page flip before attempting another commit on that CRTC.
+        {
             let mut rt = rt_cell.borrow_mut();
-            render_all_drm_outputs(&mut rt, &mut state);
-            state.needs_redraw = false;
+            for (node, crtc) in std::mem::take(&mut state.drm_vblanks) {
+                if let Some(surf) = rt
+                    .devices
+                    .get_mut(&node)
+                    .and_then(|d| d.surfaces.get_mut(&crtc))
+                {
+                    let presented = match surf.drm_output.frame_submitted() {
+                        Ok(_) => true,
+                        Err(err) => {
+                            tracing::warn!("Failed to retire DRM frame on {crtc:?}: {err:?}");
+                            false
+                        }
+                    };
+                    if surf.frames.submitted() || !presented {
+                        state.mark_redraw();
+                    }
+                    if presented && surf.lock_frame_pending {
+                        surf.lock_frame_pending = false;
+                        state.lock_frame_presented(&surf.output);
+                    }
+                }
+            }
         }
 
-        event_loop.dispatch(None, &mut state)?;
+        if state.needs_redraw && session.is_active() {
+            let mut rt = rt_cell.borrow_mut();
+            state.needs_redraw = false;
+            render_all_drm_outputs(&mut rt, &mut state);
+        }
+
+        // Frame callbacks and lock acknowledgements generated above must reach clients
+        // before sleeping for their next commit.
         let _ = state.display_handle.flush_clients();
+        event_loop.dispatch(None, &mut state)?;
     }
 
     Ok(())
@@ -323,11 +387,9 @@ fn add_gpu_device(
 
     let token = state
         .loop_handle
-        .insert_source(drm_notifier, move |event, _meta, st| {
-            if let DrmEvent::VBlank(_crtc) = event {
-                // Frame presented; flush client frame callbacks
-                let _ = st.display_handle.flush_clients();
-            }
+        .insert_source(drm_notifier, move |event, _meta, st| match event {
+            DrmEvent::VBlank(crtc) => st.drm_vblanks.push((node, crtc)),
+            DrmEvent::Error(err) => tracing::warn!("DRM event error on {node}: {err:?}"),
         })
         .map_err(|e| anyhow!("insert drm_notifier: {e}"))?;
 
@@ -370,6 +432,7 @@ fn scan_connectors(rt: &mut UdevRuntime, state: &mut NagiState, node: DrmNode) {
                     && let Some(surf) = dev.surfaces.remove(&crtc)
                 {
                     state.space.unmap_output(&surf.output);
+                    state.lock_frame_presented(&surf.output);
                     state.mark_redraw();
                 }
             }
@@ -458,7 +521,8 @@ fn setup_connector(
             _global: global,
             drm_output,
             render_node,
-            frame_pending: false,
+            frames: FrameSchedule::default(),
+            lock_frame_pending: false,
         },
     );
     state.wallpaper_dirty = true;
@@ -480,6 +544,14 @@ fn render_all_drm_outputs(rt: &mut UdevRuntime, state: &mut NagiState) {
             .unwrap_or_default();
 
         for crtc in crtc_keys {
+            if let Some(surf) = rt
+                .devices
+                .get_mut(&node)
+                .and_then(|d| d.surfaces.get_mut(&crtc))
+                && !surf.frames.request_render()
+            {
+                continue;
+            }
             let Some(render_node) = rt
                 .devices
                 .get(&node)
@@ -502,20 +574,45 @@ fn render_all_drm_outputs(rt: &mut UdevRuntime, state: &mut NagiState) {
             let (elements, clear_color) =
                 build_output_elements(state, &mut renderer, &output, true, Some(&cursor_buf));
 
-            if let Some(dev) = rt.devices.get_mut(&node)
-                && let Some(surf) = dev.surfaces.get_mut(&crtc)
-                && let Ok(res) = surf.drm_output.render_frame(
+            if let Some(surf) = rt
+                .devices
+                .get_mut(&node)
+                .and_then(|d| d.surfaces.get_mut(&crtc))
+            {
+                match surf.drm_output.render_frame(
                     &mut renderer,
                     &elements,
                     clear_color,
                     FrameFlags::empty(),
-                )
-                && !res.is_empty
-            {
-                let feedback = OutputPresentationFeedback::new(&output);
-                let _ = surf.drm_output.queue_frame(feedback);
+                ) {
+                    Ok(res) if !res.is_empty => {
+                        let feedback = OutputPresentationFeedback::new(&output);
+                        match surf.drm_output.queue_frame(feedback) {
+                            Ok(()) => {
+                                surf.frames.pending = true;
+                                surf.lock_frame_pending = state.locked;
+                            }
+                            Err(err) => {
+                                tracing::warn!("Failed to queue DRM frame on {crtc:?}: {err:?}")
+                            }
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(err) => tracing::warn!("Failed to render DRM frame on {crtc:?}: {err:?}"),
+                }
             }
 
+            for (lock_output, surface) in &state.lock_surfaces {
+                if lock_output == &output && surface.alive() {
+                    smithay::desktop::utils::send_frames_surface_tree(
+                        surface.wl_surface(),
+                        &output,
+                        state.start_time.elapsed(),
+                        Some(Duration::ZERO),
+                        |_, _| Some(output.clone()),
+                    );
+                }
+            }
             state.space.elements().for_each(|window| {
                 window.send_frame(
                     &output,
@@ -528,4 +625,24 @@ fn render_all_drm_outputs(rt: &mut UdevRuntime, state: &mut NagiState) {
     }
     state.space.refresh();
     state.popups.cleanup();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FrameSchedule;
+
+    #[test]
+    fn input_during_page_flip_is_repainted_after_completion() {
+        let mut frames = FrameSchedule::default();
+        assert!(frames.request_render());
+        frames.pending = true;
+        // Mouse movement and clock changes may arrive before the flip completes.
+        assert!(!frames.request_render());
+        assert!(!frames.request_render());
+        assert!(frames.submitted());
+        assert!(frames.request_render());
+        frames.pending = true;
+        // Presenting that update alone must not start a continuous render loop.
+        assert!(!frames.submitted());
+    }
 }

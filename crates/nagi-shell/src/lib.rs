@@ -12,3 +12,6 @@ pub use indicator::{
 };
 pub use menu::{ContextMenuState, MenuAction};
 pub use wallpaper::WallpaperCache;
+
+pub mod session;
+pub use session::{ConfirmationLayout, SessionAction, SessionConfirmation, render_confirmation};

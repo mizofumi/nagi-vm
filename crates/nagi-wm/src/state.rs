@@ -35,14 +35,9 @@ use smithay::{
         dmabuf::DmabufState,
         fractional_scale::FractionalScaleManagerState,
         output::OutputManagerState,
-        selection::{
-            data_device::DataDeviceState,
-            primary_selection::PrimarySelectionState,
-        },
-        shell::xdg::{
-            XdgShellState, XdgToplevelSurfaceData,
-            decoration::XdgDecorationState,
-        },
+        selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
+        session_lock::{LockSurface, SessionLockManagerState, SessionLocker},
+        shell::xdg::{XdgShellState, XdgToplevelSurfaceData, decoration::XdgDecorationState},
         shm::ShmState,
         socket::ListeningSocketSource,
         viewporter::ViewporterState,
@@ -59,10 +54,11 @@ use nagi_core::{
     paths,
 };
 use nagi_shell::{
-    BackgroundWindowEntry, ContextMenuState, IndicatorAction, IndicatorBarModel, IndicatorLayout,
-    IndicatorPopover, MenuAction, PopoverLayout, RgbaBuffer, ShellPainter, WallpaperCache,
+    BackgroundWindowEntry, ConfirmationLayout, ContextMenuState, IndicatorAction,
+    IndicatorBarModel, IndicatorLayout, IndicatorPopover, MenuAction, PopoverLayout, RgbaBuffer,
+    SessionAction, SessionConfirmation, ShellPainter, WallpaperCache,
     indicator::{render_indicator_pill, render_indicator_popover},
-    render_titlebar,
+    render_confirmation, render_titlebar,
 };
 use nagi_system::{SystemMonitor, audio, backlight, bluetooth, clock, network};
 
@@ -98,6 +94,18 @@ impl ClientData for ClientState {
 }
 
 pub struct NagiState {
+    pub drm_vblanks: Vec<(
+        smithay::backend::drm::DrmNode,
+        smithay::reexports::drm::control::crtc::Handle,
+    )>,
+    pub session_lock_state: SessionLockManagerState,
+    pub locked: bool,
+    pub lock_client: Option<ClientId>,
+    pub pending_lock: Option<SessionLocker>,
+    pub lock_outputs_pending: Vec<smithay::output::Output>,
+    pub lock_surfaces: Vec<(smithay::output::Output, LockSurface)>,
+    pub confirmation: Option<SessionConfirmation>,
+    pub gpu_confirmation: Option<(RectI32, MemoryRenderBuffer)>,
     pub start_time: Instant,
     pub socket_name: OsString,
     pub display_handle: DisplayHandle,
@@ -241,7 +249,17 @@ impl NagiState {
         let mut sys_monitor = SystemMonitor::new();
         sys_monitor.refresh_all(&config.indicator.clock_format);
 
+        let session_lock_state = SessionLockManagerState::new::<Self, _>(&dh, |_| true);
         let mut state = Self {
+            drm_vblanks: Vec::new(),
+            session_lock_state,
+            locked: false,
+            lock_client: None,
+            pending_lock: None,
+            lock_outputs_pending: Vec::new(),
+            lock_surfaces: Vec::new(),
+            confirmation: None,
+            gpu_confirmation: None,
             start_time,
             socket_name,
             display_handle: dh,
@@ -637,6 +655,9 @@ impl NagiState {
     }
 
     pub fn focus_window(&mut self, window: &Window) {
+        if self.locked || self.confirmation.is_some() {
+            return;
+        }
         let id = self.window_id_for(window);
         self.focused_window_id = id;
         self.space.raise_element(window, true);
@@ -794,12 +815,27 @@ impl NagiState {
         self.restore_window(next_id);
     }
 
-    pub fn surface_under(&self, pos: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
-        self.space.element_under(pos).and_then(|(window, location)| {
-            window
-                .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
-                .map(|(s, p)| (s, (p + location).to_f64()))
-        })
+    pub fn surface_under(
+        &self,
+        pos: Point<f64, Logical>,
+    ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        if self.locked {
+            return self.lock_surfaces.iter().find_map(|(output, surface)| {
+                let geo = self.space.output_geometry(output)?;
+                (surface.alive() && geo.contains(pos.to_i32_round()))
+                    .then(|| (surface.wl_surface().clone(), geo.loc.to_f64()))
+            });
+        }
+        if self.confirmation.is_some() {
+            return None;
+        }
+        self.space
+            .element_under(pos)
+            .and_then(|(window, location)| {
+                window
+                    .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
+                    .map(|(s, p)| (s, (p + location).to_f64()))
+            })
     }
 
     /// Synchronizes all dirty `nagi-shell` software canvases into `MemoryRenderBuffer`s.
@@ -889,6 +925,12 @@ impl NagiState {
             self.gpu_menu_root = None;
             self.gpu_menu_sub = None;
         }
+
+        let layout = ConfirmationLayout::new(self.primary_output_rect());
+        self.gpu_confirmation = self.confirmation.as_ref().map(|dialog| {
+            let buf = render_confirmation(&mut self.painter, dialog, &layout, &self.theme);
+            (layout.panel, to_memory_buffer(&buf, false))
+        });
 
         // 4. Edge-snap preview overlay
         if let Some(zone) = self.active_snap_preview {
@@ -1051,9 +1093,76 @@ impl NagiState {
             }
             MenuAction::OpenSettingsTab(tab) => self.open_settings_tab(tab),
             MenuAction::ReloadConfig => self.reload_config_and_apps(),
-            MenuAction::ExitCompositor => self.request_quit(),
+            MenuAction::Session(action) => {
+                if action.needs_confirmation() {
+                    self.active_popover = None;
+                    self.confirmation = Some(SessionConfirmation {
+                        action,
+                        confirm_selected: false,
+                    });
+                    if let Some(kb) = self.seat.get_keyboard() {
+                        kb.set_focus(self, None, SERIAL_COUNTER.next_serial());
+                    }
+                } else {
+                    self.perform_session_action(action);
+                }
+            }
         }
         self.mark_redraw();
+    }
+
+    pub fn finish_session_confirmation(&mut self, confirm: bool) {
+        if let Some(dialog) = self.confirmation.take() {
+            self.gpu_confirmation = None;
+            if confirm {
+                self.perform_session_action(dialog.action);
+            }
+            if let Some(win) = self
+                .focused_window_id
+                .and_then(|id| self.windows.iter().find(|w| w.id == id))
+                .map(|w| w.window.clone())
+            {
+                self.focus_window(&win);
+            }
+            self.mark_redraw();
+        }
+    }
+
+    fn perform_session_action(&mut self, action: SessionAction) {
+        match action {
+            SessionAction::Logout => self.request_quit(),
+            SessionAction::Lock => self.spawn_session_command("swaylock", &["--color", "000000"]),
+            SessionAction::Reboot => self.spawn_session_command("systemctl", &["reboot"]),
+            SessionAction::Shutdown => self.spawn_session_command("systemctl", &["poweroff"]),
+        }
+    }
+
+    fn spawn_session_command(&self, program: &'static str, args: &[&str]) {
+        match Command::new(program)
+            .args(args)
+            .env("WAYLAND_DISPLAY", &self.socket_name)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+        {
+            Ok(mut child) => {
+                std::thread::spawn(move || match child.wait() {
+                    Ok(status) if status.success() => {}
+                    result => tracing::warn!("Session command {program} failed: {result:?}"),
+                });
+            }
+            Err(err) => tracing::warn!("Could not start session command {program}: {err}"),
+        }
+    }
+
+    /// Confirm locking only after the old desktop has left every scanout.
+    pub fn lock_frame_presented(&mut self, output: &smithay::output::Output) {
+        self.lock_outputs_pending.retain(|o| o != output);
+        if self.lock_outputs_pending.is_empty() {
+            if let Some(locker) = self.pending_lock.take() {
+                locker.lock();
+            }
+        }
     }
 
     pub fn execute_indicator_action(&mut self, action: IndicatorAction) {
@@ -1194,6 +1303,11 @@ impl NagiState {
     }
 
     fn handle_ipc_request(&mut self, req: IpcRequest) -> IpcResponse {
+        if self.locked && !matches!(req, IpcRequest::Ping | IpcRequest::GetStatus) {
+            return IpcResponse::Error {
+                message: "Session is locked".into(),
+            };
+        }
         match req {
             IpcRequest::Ping => IpcResponse::Ok {
                 message: "pong".into(),

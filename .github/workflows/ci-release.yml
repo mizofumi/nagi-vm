@@ -33,6 +33,7 @@ jobs:
             libinput-dev \
             libudev-dev \
             libseat-dev \
+            libdisplay-info-dev \
             libxkbcommon-dev \
             libfontconfig-dev \
             libfreetype-dev \

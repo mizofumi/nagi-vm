@@ -420,6 +420,27 @@ impl NagiState {
                     |state, modifiers, handle| {
                         if key_state == KeyState::Pressed {
                             let sym = handle.modified_sym();
+                            if state.locked {
+                                return FilterResult::Forward;
+                            }
+                            if let Some(dialog) = state.confirmation.as_mut() {
+                                match sym {
+                                    Keysym::Escape => action = Some(KeyAction::CancelSession),
+                                    Keysym::Tab | Keysym::Left | Keysym::Right => {
+                                        dialog.confirm_selected = !dialog.confirm_selected;
+                                        state.mark_redraw();
+                                    }
+                                    Keysym::Return | Keysym::space => {
+                                        action = Some(if dialog.confirm_selected {
+                                            KeyAction::ConfirmSession
+                                        } else {
+                                            KeyAction::CancelSession
+                                        })
+                                    }
+                                    _ => {}
+                                }
+                                return FilterResult::Intercept(());
+                            }
                             if let Some(act) = match_keybinding(state, *modifiers, sym) {
                                 action = Some(act);
                                 return FilterResult::Intercept(());
@@ -454,6 +475,7 @@ impl NagiState {
                 };
                 let pos = event.position_transformed(out_geo.size) + out_geo.loc.to_f64();
                 self.handle_pointer_move(pos, event.time_msec());
+                self.mark_redraw();
             }
 
             InputEvent::PointerButton { event, .. } => {
@@ -483,15 +505,29 @@ impl NagiState {
             }
 
             InputEvent::PointerAxis { event, .. } => {
+                if self.confirmation.is_some() {
+                    return;
+                }
+                if self.locked {
+                    let frame = AxisFrame::new(event.time_msec())
+                        .source(event.source())
+                        .value(Axis::Vertical, event.amount(Axis::Vertical).unwrap_or(0.0))
+                        .value(
+                            Axis::Horizontal,
+                            event.amount(Axis::Horizontal).unwrap_or(0.0),
+                        );
+                    let ptr = self.pointer.clone();
+                    ptr.axis(self, frame);
+                    ptr.frame(self);
+                    return;
+                }
                 let pos = self.pointer.current_location();
-                let v_amt = event
-                    .amount(Axis::Vertical)
-                    .unwrap_or_else(|| event.amount_v120(Axis::Vertical).unwrap_or(0.0) * 15.0 / 120.0);
-                let h_amt = event
-                    .amount(Axis::Horizontal)
-                    .unwrap_or_else(|| {
-                        event.amount_v120(Axis::Horizontal).unwrap_or(0.0) * 15.0 / 120.0
-                    });
+                let v_amt = event.amount(Axis::Vertical).unwrap_or_else(|| {
+                    event.amount_v120(Axis::Vertical).unwrap_or(0.0) * 15.0 / 120.0
+                });
+                let h_amt = event.amount(Axis::Horizontal).unwrap_or_else(|| {
+                    event.amount_v120(Axis::Horizontal).unwrap_or(0.0) * 15.0 / 120.0
+                });
 
                 // 1. Scroll inside open right-click submenu (e.g. Applications list)
                 if self.menu.open && self.menu.contains_point(pos.x, pos.y) {
@@ -567,6 +603,21 @@ impl NagiState {
     }
 
     fn handle_pointer_move(&mut self, pos: Point<f64, Logical>, time: u32) {
+        if self.locked || self.confirmation.is_some() {
+            let under = self.surface_under(pos);
+            let ptr = self.pointer.clone();
+            ptr.motion(
+                self,
+                under,
+                &MotionEvent {
+                    location: pos,
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time,
+                },
+            );
+            ptr.frame(self);
+            return;
+        }
         // Update right-click menu hover if open
         if self.menu.open {
             let snap = self.sys_monitor.snapshot().clone();
@@ -628,6 +679,20 @@ impl NagiState {
         serial: Serial,
         _time: u32,
     ) -> bool {
+        if self.locked {
+            return false;
+        }
+        if self.confirmation.is_some() {
+            if button == BTN_LEFT {
+                let layout = nagi_shell::ConfirmationLayout::new(self.primary_output_rect());
+                if layout.cancel.contains(pos.x, pos.y) {
+                    self.finish_session_confirmation(false);
+                } else if layout.confirm.contains(pos.x, pos.y) {
+                    self.finish_session_confirmation(true);
+                }
+            }
+            return true;
+        }
         // 1. Open right-click context menu interaction
         if self.menu.open {
             if self.menu.contains_point(pos.x, pos.y) {
@@ -855,6 +920,8 @@ impl NagiState {
 
     fn run_key_action(&mut self, act: KeyAction) {
         match act {
+            KeyAction::ConfirmSession => self.finish_session_confirmation(true),
+            KeyAction::CancelSession => self.finish_session_confirmation(false),
             KeyAction::DismissOverlays => {
                 let mut changed = self.menu.close();
                 if self.active_popover.take().is_some() {
@@ -939,6 +1006,8 @@ impl NagiState {
 }
 
 enum KeyAction {
+    ConfirmSession,
+    CancelSession,
     DismissOverlays,
     LaunchTerminal,
     LaunchBrowser,
